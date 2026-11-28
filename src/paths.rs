@@ -1,0 +1,266 @@
+use std::collections::HashSet;
+use std::env;
+use std::fs;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub themes_dir: PathBuf,
+    pub themes_assets_dir: PathBuf,
+    pub user_media_dir: PathBuf,
+    pub themes_json: PathBuf,
+    pub engine_js: PathBuf,
+    pub dist_dir: PathBuf,
+    pub payload_js: PathBuf,
+    pub config_json: PathBuf,
+    pub pid_file: PathBuf,
+    pub log_file: PathBuf,
+    pub legacy_vbs: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortInfo {
+    pub port: u16,
+    pub token: String,
+    pub port_file: PathBuf,
+}
+
+fn looks_like_repo_root(dir: &Path) -> bool {
+    dir.join("themes").join("themes.json").is_file()
+        || dir.join("engine").join("core.js").is_file()
+        || dir.join("dist").join("theme_payload.js").is_file()
+}
+
+impl AppPaths {
+    pub fn discover(explicit_root: Option<&Path>) -> Self {
+        let root = resolve_root_dir(explicit_root);
+        let config_json = env::var_os("AGY_CONFIG_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("theme_config.json"));
+        let themes_dir = root.join("themes");
+        let themes_assets_dir = themes_dir.join("assets");
+        let user_media_dir = themes_dir.join("user_media");
+        let dist_dir = root.join("dist");
+        Self {
+            themes_json: themes_dir.join("themes.json"),
+            themes_dir,
+            themes_assets_dir,
+            user_media_dir,
+            engine_js: root.join("engine").join("core.js"),
+            payload_js: dist_dir.join("theme_payload.js"),
+            dist_dir,
+            config_json,
+            pid_file: root.join("daemon.pid"),
+            log_file: root.join("daemon.log"),
+            legacy_vbs: root.join("silent-start.vbs"),
+            root,
+        }
+    }
+}
+
+fn normalize_path(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            if !stripped.starts_with("UNC\\") {
+                return PathBuf::from(stripped);
+            }
+        }
+    }
+    p
+}
+
+pub fn resolve_root_dir(explicit_root: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit_root {
+        let resolved = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        return normalize_path(resolved);
+    }
+
+    if let Some(env_root) = env::var_os("AGY_ROOT_DIR").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env_root);
+        let resolved = fs::canonicalize(&p).unwrap_or(p);
+        return normalize_path(resolved);
+    }
+
+    if let Ok(cwd) = env::current_dir() {
+        for ancestor in cwd.ancestors().take(4) {
+            if looks_like_repo_root(ancestor) {
+                return normalize_path(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    if let Ok(exe) = env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for ancestor in exe_dir.ancestors().take(5) {
+                if looks_like_repo_root(ancestor) {
+                    return normalize_path(ancestor.to_path_buf());
+                }
+            }
+            return normalize_path(exe_dir.to_path_buf());
+        }
+    }
+
+    normalize_path(env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+pub fn resolve_daemon_exe() -> PathBuf {
+    let daemon_name = if cfg!(windows) {
+        "agy-theme-daemon.exe"
+    } else {
+        "agy-theme-daemon"
+    };
+
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(daemon_name);
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+        return exe;
+    }
+
+    PathBuf::from(daemon_name)
+}
+
+pub fn resolve_port_file() -> PathBuf {
+    if let Some(custom) = env::var_os("AGY_PORT_FILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
+    }
+
+    let candidates = default_port_file_candidates();
+    for cand in &candidates {
+        if let Some(info) = parse_port_file(cand.clone()) {
+            if is_port_reachable(info.port) {
+                return cand.clone();
+            }
+        }
+    }
+    candidates
+        .iter()
+        .find(|p| p.is_file())
+        .cloned()
+        .unwrap_or_else(|| {
+            candidates
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| PathBuf::from("DevToolsActivePort"))
+        })
+}
+
+pub fn default_port_file_candidates() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let base = env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        vec![
+            base.join("Antigravity IDE").join("DevToolsActivePort"),
+            base.join("antigravity-ide").join("DevToolsActivePort"),
+            base.join("antigravity").join("DevToolsActivePort"),
+            base.join("Antigravity").join("DevToolsActivePort"),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let app_support = home.join("Library").join("Application Support");
+        vec![
+            app_support.join("Antigravity IDE").join("DevToolsActivePort"),
+            app_support.join("antigravity-ide").join("DevToolsActivePort"),
+            app_support.join("antigravity").join("DevToolsActivePort"),
+            app_support.join("Antigravity").join("DevToolsActivePort"),
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let xdg = env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                env::var_os("HOME")
+                    .map(|h| PathBuf::from(h).join(".config"))
+                    .unwrap_or_else(|| PathBuf::from(".config"))
+            });
+        vec![
+            xdg.join("Antigravity IDE").join("DevToolsActivePort"),
+            xdg.join("antigravity-ide").join("DevToolsActivePort"),
+            xdg.join("antigravity").join("DevToolsActivePort"),
+            xdg.join("Antigravity").join("DevToolsActivePort"),
+        ]
+    }
+}
+
+fn parse_port_file(port_file: PathBuf) -> Option<PortInfo> {
+    let content = fs::read_to_string(&port_file).ok()?;
+    let mut lines = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let port: u16 = lines.next()?.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let token = lines.next().unwrap_or("").to_string();
+    Some(PortInfo {
+        port,
+        token,
+        port_file,
+    })
+}
+
+fn is_port_reachable(port: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(60)).is_ok()
+}
+
+pub fn read_all_port_infos() -> Vec<PortInfo> {
+    if let Some(custom) = env::var_os("AGY_PORT_FILE").filter(|v| !v.is_empty()) {
+        return parse_port_file(PathBuf::from(custom)).into_iter().collect();
+    }
+
+    let mut out = Vec::new();
+    let mut seen_ports = HashSet::new();
+    for cand in default_port_file_candidates() {
+        if let Some(info) = parse_port_file(cand) {
+            if seen_ports.contains(&info.port) {
+                continue;
+            }
+            if is_port_reachable(info.port) {
+                seen_ports.insert(info.port);
+                out.push(info);
+            }
+        }
+    }
+    out
+}
+
+pub fn read_port_info() -> Option<PortInfo> {
+    if let Some(live) = read_all_port_infos().into_iter().next() {
+        return Some(live);
+    }
+    parse_port_file(resolve_port_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_repo_paths() {
+        let paths = AppPaths::discover(Some(Path::new(env!("CARGO_MANIFEST_DIR"))));
+        assert!(paths.themes_json.is_file());
+        assert!(paths.engine_js.is_file());
+        assert!(paths.themes_assets_dir.is_dir());
+        assert!(paths.user_media_dir.is_dir());
+    }
+}
