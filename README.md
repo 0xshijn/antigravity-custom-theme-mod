@@ -4,14 +4,14 @@ Mod tùy biến giao diện nền động, màn hình khởi động và hiệu 
 
 Phiên bản **IDE & Tawa Rust Edition** dùng hai tệp thực thi native gọn nhẹ (`agy-theme.exe` và `agy-theme-daemon.exe`, ~1–2 MB RAM khi chạy ngầm), không cần Node.js hay Python khi vận hành.
 
-![Demo Antigravity IDE Custom Theme](docs/demo.webp)
+![Demo Antigravity IDE Custom Theme](docs/demo-ide.webp)
 
 <details open>
 <summary><b>Xem nhanh ảnh chụp thực tế (IDE &amp; Custom Theme Studio)</b></summary>
 
 | Giao diện Antigravity IDE (Explorer + Editor + Chat đồng bộ) | Bảng Custom Theme Studio (`Dim`, `Folder & Chat`, `Blur`) |
 | :---: | :---: |
-| ![Antigravity IDE Preview](docs/ide-preview.png) | ![Custom Theme Studio Preview](docs/studio-preview.png) |
+| ![Antigravity IDE Preview](docs/preview-ide.png) | ![Custom Theme Studio Preview](docs/preview-studio.png) |
 
 </details>
 
@@ -184,9 +184,9 @@ Hỗ trợ `install` (LaunchAgent trên macOS / `systemd --user` trên Linux), `
 │   ├── assets/                # Video, poster, phông chữ Mali WOFF2 và voice mặc định
 │   └── user_media/            # Tệp người dùng tải lên (gitignored, giữ lại 1 file voice mẫu)
 ├── docs/
-│   ├── demo.webp              # Demo động quay trực tiếp từ Antigravity IDE
-│   ├── ide-preview.png        # Ảnh minh họa Explorer + Editor + Chat đồng bộ
-│   └── studio-preview.png     # Ảnh minh họa Custom Theme Studio (Dim / Folder & Chat / Blur)
+│   ├── demo-ide.webp          # Demo động quay trực tiếp từ Antigravity IDE
+│   ├── preview-ide.png        # Ảnh minh họa Explorer + Editor + Chat đồng bộ
+│   └── preview-studio.png     # Ảnh minh họa Custom Theme Studio (Dim / Folder & Chat / Blur)
 ├── references/
 │   └── theme-schema.md        # Đặc tả schema themes.json
 ├── agy-theme.bat              # Launcher & menu tương tác trên Windows
